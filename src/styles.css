@@ -982,9 +982,6 @@ md-dialog {
   .logo-text {
     flex-basis: calc(100% - 72px);
   }
-  .about-list {
-    margin: 0 -24px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

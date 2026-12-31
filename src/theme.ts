@@ -37,7 +37,6 @@ export function applyTheme(seed: string, mode: Mode): void {
   for (const role of ROLES) {
     root.style.setProperty(`--md-sys-color-${kebab(role)}`, hexFromArgb(scheme[role]));
   }
-  root.dataset.theme = mode;
   root.style.colorScheme = mode;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', hexFromArgb(scheme.surface));
 }

@@ -1,16 +1,7 @@
-/** Parses #rgb or #rrggbb into [r, g, b] (0–255). */
-export function parseHex(hex: string): [number, number, number] | null {
-  let c = hex.trim().replace(/^#/, '');
-  if (c.length === 3) c = [...c].map((ch) => ch + ch).join('');
-  if (!/^[0-9a-f]{6}$/i.test(c)) return null;
-  return [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16)) as [number, number, number];
-}
-
+/** Relative luminance (WCAG) of a #rrggbb color. */
 export function relativeLuminance(hex: string): number {
-  const rgb = parseHex(hex);
-  if (!rgb) return 0;
-  const [r, g, b] = rgb.map((v) => {
-    const c = v / 255;
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
     return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   });
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;

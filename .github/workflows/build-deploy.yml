@@ -5,10 +5,6 @@ on:
   pull_request:
   workflow_dispatch:
 
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
-
 jobs:
   build:
     name: Build web app
@@ -45,6 +41,11 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
+
+    # Only deploys queue here, so builds of other branches can't replace a waiting deploy.
+    concurrency:
+      group: "pages"
+      cancel-in-progress: false
 
     permissions:
       pages: write
