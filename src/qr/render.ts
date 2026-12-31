@@ -9,11 +9,12 @@ export interface RenderOptions {
   foreground: string;
   background: string;
   logo: HTMLImageElement | null;
-  /** Pixels per module. */
-  boxSize?: number;
-  /** Quiet zone, in modules. */
-  border?: number;
 }
+
+/** Pixels per module. */
+const BOX_SIZE = 10;
+/** Quiet zone, in modules. */
+const BORDER = 4;
 
 /** Share of the module grid the logo may cover (same as the QuickeR app). */
 const LOGO_MODULE_RATIO = 0.22;
@@ -21,16 +22,15 @@ const LOGO_MODULE_RATIO = 0.22;
 /**
  * Draws a QR code on a new canvas. A logo, when given, is centered on a
  * backdrop that is aligned to the module grid, and error correction is
- * raised to H to make up for the covered modules.
+ * raised to H to make up for the covered modules. Throws when the text
+ * doesn't fit in a QR code.
  */
-export function renderQr(options: RenderOptions): HTMLCanvasElement {
-  const boxSize = options.boxSize ?? 10;
-  const border = options.border ?? 4;
+export function renderQr(options: RenderOptions): { canvas: HTMLCanvasElement; version: number } {
   const level = options.logo ? 'H' : options.errorCorrection;
 
   const qr = QRCode.create(options.text, { errorCorrectionLevel: level });
   const count = qr.modules.size;
-  const sizePx = (count + border * 2) * boxSize;
+  const sizePx = (count + BORDER * 2) * BOX_SIZE;
 
   const canvas = document.createElement('canvas');
   canvas.width = sizePx;
@@ -43,7 +43,7 @@ export function renderQr(options: RenderOptions): HTMLCanvasElement {
   for (let row = 0; row < count; row++) {
     for (let col = 0; col < count; col++) {
       if (qr.modules.get(row, col)) {
-        ctx.fillRect((col + border) * boxSize, (row + border) * boxSize, boxSize, boxSize);
+        ctx.fillRect((col + BORDER) * BOX_SIZE, (row + BORDER) * BOX_SIZE, BOX_SIZE, BOX_SIZE);
       }
     }
   }
@@ -52,7 +52,7 @@ export function renderQr(options: RenderOptions): HTMLCanvasElement {
     let logoModules = Math.floor(count * LOGO_MODULE_RATIO);
     if (logoModules % 2 === 0) logoModules -= 1;
     logoModules = Math.max(logoModules, 1);
-    const logoPx = logoModules * boxSize;
+    const logoPx = logoModules * BOX_SIZE;
     const pos = Math.floor((sizePx - logoPx) / 2);
 
     ctx.fillStyle = options.background;
@@ -67,17 +67,7 @@ export function renderQr(options: RenderOptions): HTMLCanvasElement {
     ctx.drawImage(options.logo, pos + (logoPx - dw) / 2, pos + (logoPx - dh) / 2, dw, dh);
   }
 
-  return canvas;
-}
-
-/** The number of modules per side for this text and level, or null if it doesn't fit. */
-export function qrVersionInfo(text: string, level: ErrorCorrection): { version: number; modules: number } | null {
-  try {
-    const qr = QRCode.create(text, { errorCorrectionLevel: level });
-    return { version: qr.version, modules: qr.modules.size };
-  } catch {
-    return null;
-  }
+  return { canvas, version: qr.version };
 }
 
 /**

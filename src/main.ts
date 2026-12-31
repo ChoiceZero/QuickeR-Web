@@ -25,10 +25,10 @@ import './styles.css';
 import { icons, type IconName } from './ui/icons';
 import { applyTheme, loadSavedTheme, saveTheme, SEED_COLORS, systemMode, type Mode } from './theme';
 import {
-  buildPayload, emptyValues, hasContent, sanitizeFilename, validate,
-  type FieldName, type FormValues, type QrType, type WifiSecurity,
+  buildPayload, emptyValues, hasContent, phoneWithPrefix, sanitizeFilename, validate,
+  type FieldName, type FormValues, type QrType,
 } from './qr/payload';
-import { canBeScanned, qrVersionInfo, renderQr, type ErrorCorrection } from './qr/render';
+import { canBeScanned, renderQr, type ErrorCorrection } from './qr/render';
 import { contrastLevel } from './qr/color';
 
 declare const __APP_VERSION__: string;
@@ -55,6 +55,21 @@ function hydrateIcons(root: ParentNode = document): void {
 function setIcon(el: Element, name: IconName): void {
   (el as HTMLElement).dataset.icon = name;
   el.innerHTML = iconSvg(name);
+}
+
+/** Arrow keys move the focus between the buttons in `container`, wrapping around. */
+function moveWithArrowKeys(container: HTMLElement, onMove?: (button: HTMLElement) => void): void {
+  container.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    const items = $$('button', container);
+    const index = items.indexOf(document.activeElement as HTMLElement);
+    if (index < 0) return;
+    event.preventDefault();
+    const step = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
+    const next = items[(index + step + items.length) % items.length];
+    next.focus();
+    onMove?.(next);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -103,9 +118,11 @@ function setupThemeControls(): void {
       saveTheme({ seed: hex });
       refreshTheme();
       closeMenu();
+      button.focus();
     });
     menu.append(swatch);
   }
+  moveWithArrowKeys(menu);
 
   const onOutside = (event: Event) => {
     if (!menu.contains(event.target as Node) && !button.contains(event.target as Node)) closeMenu();
@@ -113,7 +130,7 @@ function setupThemeControls(): void {
   const onKey = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
       closeMenu();
-      (button as HTMLElement).focus();
+      button.focus();
     }
   };
   function openMenu() {
@@ -223,9 +240,8 @@ const state = {
   foreground: '#000000',
   background: '#ffffff',
   logo: null as HTMLImageElement | null,
-  logoUrl: '',
   canvas: null as HTMLCanvasElement | null,
-  payload: '',
+  version: 0,
 };
 
 type FieldElement = MdOutlinedTextField | MdOutlinedSelect | MdSwitch;
@@ -303,10 +319,11 @@ function setupCreator(): void {
         const cleaned = field.value.replace(/\D/g, '').slice(0, 4);
         if (cleaned !== field.value) field.value = cleaned;
       }
-      const value = readField(el);
-      (state.values as unknown as Record<string, string | boolean>)[name] =
-        name === 'wifiSecurity' ? (value as WifiSecurity) : value;
+      (state.values as unknown as Record<string, string | boolean>)[name] = readField(el);
       clearFieldError(el);
+      // An edit can also fix another field: a last name makes the first name optional.
+      const invalid = new Set(validate(state.type, state.values).map((error) => error.field));
+      fieldElements().filter((other) => !invalid.has(fieldName(other))).forEach(clearFieldError);
       updateConditionalFields();
       scheduleRender();
     };
@@ -378,6 +395,9 @@ function setupColorPicker(which: 'foreground' | 'background'): void {
     custom.setAttribute('aria-checked', String(isCustom));
     custom.style.setProperty('--swatch', isCustom ? state[which] : 'transparent');
     custom.classList.toggle('filled', isCustom);
+    input.value = state[which];
+    // Keep the presets reachable with Tab when none of them is selected.
+    if (isCustom) $('button', container).tabIndex = 0;
     scheduleRender();
   };
 
@@ -405,17 +425,7 @@ function setupColorPicker(which: 'foreground' | 'background'): void {
   container.append(custom);
 
   // Arrow keys move between swatches, like a radio group.
-  container.addEventListener('keydown', (event) => {
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
-    const items = $$<HTMLElement>('button.swatch', container);
-    const index = items.indexOf(document.activeElement as HTMLElement);
-    if (index < 0) return;
-    event.preventDefault();
-    const step = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
-    const next = items[(index + step + items.length) % items.length];
-    next.focus();
-    next.click();
-  });
+  moveWithArrowKeys(container, (swatch) => swatch.click());
 
   select(state[which]);
 }
@@ -431,48 +441,45 @@ function setupLogo(): void {
   });
 }
 
+let logoRequest = 0;
 function setLogo(file: File | null): void {
-  if (state.logoUrl) URL.revokeObjectURL(state.logoUrl);
-  state.logo = null;
-  state.logoUrl = '';
-
-  const thumb = $('#logo-thumb');
-  const apply = () => {
-    const hasLogo = state.logo !== null;
-    $('#logo-name').textContent = hasLogo && file ? file.name : 'No logo';
-    $('#logo-remove').hidden = !hasLogo;
-    $('#logo-warning').hidden = !hasLogo;
-    thumb.classList.toggle('has-logo', hasLogo);
-    thumb.innerHTML = hasLogo ? '' : `<md-icon>${iconSvg('addPhotoAlternate')}</md-icon>`;
-    if (hasLogo) thumb.append(state.logo!.cloneNode());
-    const select = $<MdOutlinedSelect>('#error-correction');
-    select.disabled = hasLogo;
-    select.supportingText = hasLogo
-      ? 'Locked to H while a logo is added.'
-      : 'Higher levels survive damage better but make the code denser.';
-    if (hasLogo) select.value = 'H';
-    else select.value = state.errorCorrection;
-    scheduleRender();
-  };
-
+  // Images load asynchronously: only the latest request may change the logo.
+  const request = ++logoRequest;
   if (!file) {
-    apply();
+    showLogo(null);
     return;
   }
   const url = URL.createObjectURL(file);
   const img = new Image();
   img.alt = '';
   img.onload = () => {
-    state.logo = img;
-    state.logoUrl = url;
-    apply();
+    if (request === logoRequest) showLogo(img, file.name);
+    else URL.revokeObjectURL(url);
   };
   img.onerror = () => {
     URL.revokeObjectURL(url);
-    snackbar('That image couldn’t be opened');
-    apply();
+    if (request === logoRequest) snackbar('That image couldn’t be opened');
   };
   img.src = url;
+}
+
+function showLogo(logo: HTMLImageElement | null, name = 'No logo'): void {
+  if (state.logo) URL.revokeObjectURL(state.logo.src);
+  state.logo = logo;
+
+  $('#logo-name').textContent = name;
+  $('#logo-remove').hidden = !logo;
+  $('#logo-warning').hidden = !logo;
+  const thumb = $('#logo-thumb');
+  thumb.innerHTML = logo ? '' : `<md-icon>${iconSvg('addPhotoAlternate')}</md-icon>`;
+  if (logo) thumb.append(logo.cloneNode());
+  const select = $<MdOutlinedSelect>('#error-correction');
+  select.disabled = logo !== null;
+  select.supportingText = logo
+    ? 'Locked to H while a logo is added.'
+    : 'Higher levels survive damage better but make the code denser.';
+  select.value = logo ? 'H' : state.errorCorrection;
+  scheduleRender();
 }
 
 // ---------------------------------------------------------------------------
@@ -490,7 +497,6 @@ function render(): void {
   const placeholder = $('#qr-placeholder');
   const status = $('#status-chip');
   const payload = buildPayload(state.type, state.values);
-  state.payload = payload;
   frame.style.setProperty('--qr-background', state.background);
 
   $$('canvas', frame).forEach((c) => c.remove());
@@ -506,13 +512,13 @@ function render(): void {
   }
 
   try {
-    state.canvas = renderQr({
+    ({ canvas: state.canvas, version: state.version } = renderQr({
       text: payload,
       errorCorrection: state.errorCorrection,
       foreground: state.foreground,
       background: state.background,
       logo: state.logo,
-    });
+    }));
   } catch {
     placeholder.hidden = false;
     placeholder.querySelector('span')!.textContent = 'There’s too much content for one QR code';
@@ -547,7 +553,6 @@ function setStatus(kind: 'ok' | 'warning' | 'error', label: string): void {
 
 function summaryRows(): Array<[string, string]> {
   const v = state.values;
-  const phone = (prefix: string, number: string) => (number.trim() ? `+${prefix.trim()} ${number.trim()}` : '');
   const when = (value: string) => (value ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
   const rows: Array<[string, string]> = [];
   switch (state.type) {
@@ -567,10 +572,10 @@ function summaryRows(): Array<[string, string]> {
       }
       break;
     case 'phone':
-      rows.push(['Number', phone(v.phonePrefix, v.phoneNumber)]);
+      rows.push(['Number', phoneWithPrefix(v.phonePrefix, v.phoneNumber)]);
       break;
     case 'sms':
-      rows.push(['Receiver', phone(v.smsPrefix, v.smsNumber)]);
+      rows.push(['Receiver', phoneWithPrefix(v.smsPrefix, v.smsNumber)]);
       rows.push(['Message', v.smsMessage]);
       break;
     case 'location':
@@ -586,15 +591,14 @@ function summaryRows(): Array<[string, string]> {
     case 'contact':
       rows.push(['Name', [v.contactFirstName, v.contactLastName].map((s) => s.trim()).filter(Boolean).join(' ')]);
       if (v.contactOrg || v.contactJobTitle) rows.push(['Work', [v.contactJobTitle, v.contactOrg].map((s) => s.trim()).filter(Boolean).join(', ')]);
-      if (v.contactPhoneNumber) rows.push(['Phone', phone(v.contactPhonePrefix, v.contactPhoneNumber)]);
+      if (v.contactPhoneNumber) rows.push(['Phone', phoneWithPrefix(v.contactPhonePrefix, v.contactPhoneNumber)]);
       if (v.contactEmail) rows.push(['Email', v.contactEmail]);
       if (v.contactWebsite) rows.push(['Website', v.contactWebsite]);
       break;
   }
   const level = state.logo ? 'H' : state.errorCorrection;
-  const info = qrVersionInfo(state.payload, level);
   rows.push(['Correction', `${level}${state.logo ? ' (logo)' : ''}`]);
-  if (info && state.canvas) rows.push(['Size', `${state.canvas.width} × ${state.canvas.width} px · version ${info.version}`]);
+  if (state.canvas) rows.push(['Size', `${state.canvas.width} × ${state.canvas.width} px · version ${state.version}`]);
   return rows;
 }
 

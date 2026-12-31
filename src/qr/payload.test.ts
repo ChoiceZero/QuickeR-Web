@@ -29,8 +29,15 @@ describe('buildPayload', () => {
       .toBe('SMSTO:+34600112233:Hello');
   });
 
+  it('keeps the country code of numbers typed with a +', () => {
+    expect(buildPayload('phone', values({ phonePrefix: '34', phoneNumber: '+34 600 11 22 33' }))).toBe('tel:+34600112233');
+    expect(buildPayload('contact', values({ contactLastName: 'A', contactPhoneNumber: '+34 600112233' })))
+      .toContain('TEL;TYPE=CELL:+34600112233\r\n');
+  });
+
   it('encodes locations', () => {
     expect(buildPayload('location', values({ latitude: '43.035', longitude: '-2.77988' }))).toBe('geo:43.035,-2.77988');
+    expect(buildPayload('location', values({ latitude: '+43.035', longitude: '-2.77988' }))).toBe('geo:43.035,-2.77988');
   });
 
   it('encodes events as iCalendar', () => {
@@ -72,9 +79,9 @@ describe('validate', () => {
     expect(validate('contact', values({ contactLastName: 'García' }))).toEqual([]);
   });
 
-  it('rejects events that end before they start', () => {
+  it.each(['2026-01-31T09:00', '2026-01-31T10:00'])('rejects events that do not end after they start (%s)', (eventEnd) => {
     const errors = validate('event', values({
-      eventTitle: 'A', eventLocation: 'B', eventStart: '2026-01-31T10:00', eventEnd: '2026-01-31T09:00',
+      eventTitle: 'A', eventLocation: 'B', eventStart: '2026-01-31T10:00', eventEnd,
     }));
     expect(errors.map((e) => e.field)).toEqual(['eventEnd']);
   });

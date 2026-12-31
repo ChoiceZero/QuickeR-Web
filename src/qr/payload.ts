@@ -95,19 +95,10 @@ export function wifiEscape(value: string): string {
   return value.replace(/([\\;,:"])/g, '\\$1');
 }
 
-/** Escapes a vCard TEXT value (RFC 2426 / 6350): \ ; , and newlines. */
-export function vcardEscape(value: string): string {
+/** Trims and escapes a vCard (RFC 2426) or iCalendar (RFC 5545) TEXT value: \ ; , and newlines. */
+export function escapeText(value: string): string {
   return value
     .trim()
-    .replace(/\\/g, '\\\\')
-    .replace(/;/g, '\\;')
-    .replace(/,/g, '\\,')
-    .replace(/\r\n|\n|\r/g, '\\n');
-}
-
-/** Escapes an iCalendar TEXT value (RFC 5545). */
-export function icalEscape(value: string): string {
-  return value
     .replace(/\\/g, '\\\\')
     .replace(/;/g, '\\;')
     .replace(/,/g, '\\,')
@@ -122,9 +113,11 @@ export function icalDateTime(value: string): string {
   return `${y}${mo}${d}T${h}${mi}${s ?? '00'}`;
 }
 
-function phoneWithPrefix(prefix: string, number: string): string {
+/** The number as it is encoded. One that already starts with + keeps its own country code. */
+export function phoneWithPrefix(prefix: string, number: string): string {
   const n = digits(number);
   if (!n) return '';
+  if (number.trim().startsWith('+')) return `+${n}`;
   const p = digits(prefix);
   return p ? `+${p}${n}` : n;
 }
@@ -136,18 +129,18 @@ export function buildVcard(v: FormValues): string {
   const lines = [
     'BEGIN:VCARD',
     'VERSION:3.0',
-    `N:${vcardEscape(last)};${vcardEscape(first)};;;`,
-    `FN:${vcardEscape(fullName)}`,
+    `N:${escapeText(last)};${escapeText(first)};;;`,
+    `FN:${escapeText(fullName)}`,
   ];
-  if (v.contactOrg.trim()) lines.push(`ORG:${vcardEscape(v.contactOrg)}`);
-  if (v.contactJobTitle.trim()) lines.push(`TITLE:${vcardEscape(v.contactJobTitle)}`);
+  if (v.contactOrg.trim()) lines.push(`ORG:${escapeText(v.contactOrg)}`);
+  if (v.contactJobTitle.trim()) lines.push(`TITLE:${escapeText(v.contactJobTitle)}`);
   const phone = phoneWithPrefix(v.contactPhonePrefix, v.contactPhoneNumber);
   if (phone) lines.push(`TEL;TYPE=CELL:${phone}`);
   if (v.contactEmail.trim()) lines.push(`EMAIL;TYPE=INTERNET:${v.contactEmail.trim()}`);
   if (v.contactWebsite.trim()) lines.push(`URL:${v.contactWebsite.trim()}`);
   const address = [v.contactStreet, v.contactCity, v.contactPostal, v.contactCountry];
   if (address.some((part) => part.trim())) {
-    const [street, city, postal, country] = address.map(vcardEscape);
+    const [street, city, postal, country] = address.map(escapeText);
     lines.push(`ADR;TYPE=HOME:;;${street};${city};;${postal};${country}`);
   }
   lines.push('END:VCARD');
@@ -159,8 +152,8 @@ export function buildEvent(v: FormValues): string {
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'BEGIN:VEVENT',
-    `SUMMARY:${icalEscape(v.eventTitle)}`,
-    `LOCATION:${icalEscape(v.eventLocation)}`,
+    `SUMMARY:${escapeText(v.eventTitle)}`,
+    `LOCATION:${escapeText(v.eventLocation)}`,
   ];
   const start = icalDateTime(v.eventStart);
   const end = icalDateTime(v.eventEnd);
@@ -189,11 +182,12 @@ export function buildPayload(type: QrType, v: FormValues): string {
       return `mailto:${address}${params.length ? `?${params.join('&')}` : ''}`;
     }
     case 'phone':
-      return `tel:+${digits(v.phonePrefix)}${digits(v.phoneNumber)}`;
+      return `tel:${phoneWithPrefix(v.phonePrefix, v.phoneNumber)}`;
     case 'sms':
-      return `SMSTO:+${digits(v.smsPrefix)}${digits(v.smsNumber)}:${v.smsMessage}`;
+      return `SMSTO:${phoneWithPrefix(v.smsPrefix, v.smsNumber)}:${v.smsMessage}`;
     case 'location':
-      return `geo:${v.latitude.trim()},${v.longitude.trim()}`;
+      // geo: URIs (RFC 5870) don't allow a leading +.
+      return `geo:${[v.latitude, v.longitude].map((c) => c.trim().replace(/^\+/, '')).join()}`;
     case 'event':
       return buildEvent(v);
     case 'contact':
@@ -272,7 +266,7 @@ export function validate(type: QrType, v: FormValues): FieldError[] {
       required('eventLocation', v.eventLocation.trim().length > 0);
       required('eventStart', icalDateTime(v.eventStart) !== '');
       required('eventEnd', icalDateTime(v.eventEnd) !== '');
-      if (v.eventStart && v.eventEnd && v.eventEnd < v.eventStart) {
+      if (v.eventStart && v.eventEnd && v.eventEnd <= v.eventStart) {
         errors.push({ field: 'eventEnd', message: 'The end must be after the start' });
       }
       break;
